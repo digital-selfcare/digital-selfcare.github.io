@@ -2569,8 +2569,8 @@ async function submitSingleCase(idx) {
         // 2. Parse values for evaluation
         const preURaw = getPreEval(c.BENCHMARK_ID, 'urgent');
         const prePRaw = getPreEval(c.BENCHMARK_ID, 'panic');
-        const preU = (preURaw !== '' && preURaw !== null) ? parseInt(preURaw) : 0;
-        const preP = (prePRaw !== '' && prePRaw !== null) ? parseInt(prePRaw) : 0;
+        const preU = (preURaw === 'Да' || preURaw === '1' || preURaw === 1) ? 1 : ((preURaw === 'Нет' || preURaw === '0' || preURaw === 0) ? 0 : null);
+        const preP = (prePRaw === 'Да' || prePRaw === '1' || prePRaw === 1) ? 1 : ((prePRaw === 'Нет' || prePRaw === '0' || prePRaw === 0) ? 0 : null);
 
         const bestChoices = getBestChoice(c.BENCHMARK_ID);
         const isAllEqual = bestChoices.includes('0') || bestChoices.includes(0);
