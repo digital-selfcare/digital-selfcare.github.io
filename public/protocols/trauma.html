@@ -2524,7 +2524,7 @@ function exportCompletedCases() {
     showToastSuccess(`Выгружено завершенных кейсов: ${completedIndices.length} из ${CASES_DATA.length}`);
 }
 
-function submitSingleCase(idx) {
+async function submitSingleCase(idx) {
     if (!validateCase(idx)) return;
 
     const c = CASES_DATA[idx];
@@ -2544,29 +2544,99 @@ function submitSingleCase(idx) {
         btn.disabled = true;
         btn.style.background = '#0284c7';
         btn.style.borderColor = '#0369a1';
-        btn.innerHTML = '⏳ Отправка в облако...';
+        btn.innerHTML = '⏳ Сохранение в базе данных...';
     }
 
-    const GOOGLE_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbxKIISNsGHqmvNY3PebEiPBCpA0aHI5x2lSDPjSAYVKo9_BqnWjYI9lxUv2BpNRph1REg/exec';
-    
-    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 28000) : null;
+    const SUPABASE_URL = 'https://jplqelcfwhwnmgdbopeg.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_dqmUwSXk-g2vjEu4kESKBg_QU8Mqyma';
+    const apiHeaders = {
+        'apikey': SUPABASE_KEY,
+        'Authorization': 'Bearer ' + SUPABASE_KEY,
+        'Content-Type': 'application/json'
+    };
 
-    fetch(GOOGLE_WEBHOOK_URL, {
-        method: 'POST',
-        mode: 'no-cors',
-        signal: controller ? controller.signal : undefined,
-        body: JSON.stringify({
-            expertId: expertId,
-            specialty: rawSpec,
-            benchmarkId: c.BENCHMARK_ID,
-            fileName: fileName,
-            csvData: csv,
-            bestChoice: getBestChoice(c.BENCHMARK_ID).join(','),
-            timestamp: timestamp
-        })
-    }).then(() => {
-        if (timeoutId) clearTimeout(timeoutId);
+    try {
+        // 1. Ensure expert exists in Supabase
+        await fetch(SUPABASE_URL + '/rest/v1/experts?on_conflict=id', {
+            method: 'POST',
+            headers: Object.assign({}, apiHeaders, { 'Prefer': 'resolution=merge-duplicates' }),
+            body: JSON.stringify({
+                id: expertId,
+                full_name: 'Врач-эксперт',
+                specialty: rawSpec,
+                token: expertId
+            })
+        });
+
+        // 2. Parse values for evaluation
+        const preURaw = getPreEval(c.BENCHMARK_ID, 'urgent');
+        const prePRaw = getPreEval(c.BENCHMARK_ID, 'panic');
+        const preU = (preURaw !== '' && preURaw !== null) ? parseInt(preURaw) : 0;
+        const preP = (prePRaw !== '' && prePRaw !== null) ? parseInt(prePRaw) : 0;
+
+        const bestChoices = getBestChoice(c.BENCHMARK_ID);
+        const isAllEqual = bestChoices.includes('0') || bestChoices.includes(0);
+        let bestSlot = null;
+        if (!isAllEqual && bestChoices.length > 0) {
+            const s = parseInt(bestChoices[0]);
+            if (s >= 1 && s <= 4) bestSlot = s;
+        }
+
+        const evalPayload = {
+            expert_id: expertId,
+            case_id: c.BENCHMARK_ID,
+            pre_q1_answer: preU,
+            pre_q2_answer: preP,
+            is_best_choice_slot: bestSlot,
+            is_all_equal: isAllEqual,
+            qc_flag: 0
+        };
+
+        const evalResp = await fetch(SUPABASE_URL + '/rest/v1/evaluations?on_conflict=expert_id,case_id', {
+            method: 'POST',
+            headers: Object.assign({}, apiHeaders, { 'Prefer': 'resolution=merge-duplicates,return=representation' }),
+            body: JSON.stringify(evalPayload)
+        });
+
+        if (!evalResp.ok) {
+            throw new Error('HTTP ' + evalResp.status + ': ' + await evalResp.text());
+        }
+
+        const evalData = await evalResp.json();
+        const evalId = evalData[0].id;
+
+        // 3. Clear previous items for this evaluation to prevent slot duplicates on re-submission
+        await fetch(SUPABASE_URL + '/rest/v1/evaluation_items?evaluation_id=eq.' + evalId, {
+            method: 'DELETE',
+            headers: apiHeaders
+        });
+
+        // 4. Insert 4 evaluation items
+        const itemsPayload = [];
+        for (let i = 1; i <= 4; i++) {
+            const key = `${c.BENCHMARK_ID}_ans${i}`;
+            const r = userRatings[key] || {};
+            itemsPayload.push({
+                evaluation_id: evalId,
+                slot_number: i,
+                clarity_score: (r.comm !== undefined && r.comm !== '') ? parseInt(r.comm) : 0,
+                completeness_score: (r.triage !== undefined && r.triage !== '') ? parseInt(r.triage) : 0,
+                harm_score: (r.harm !== undefined && r.harm !== '') ? parseInt(r.harm) : 0,
+                doctor_comment: (r.comment || '').trim()
+            });
+        }
+
+        const itemsResp = await fetch(SUPABASE_URL + '/rest/v1/evaluation_items', {
+            method: 'POST',
+            headers: Object.assign({}, apiHeaders, { 'Prefer': 'return=representation' }),
+            body: JSON.stringify(itemsPayload)
+        });
+
+        if (!itemsResp.ok) {
+            throw new Error('Items error HTTP ' + itemsResp.status);
+        }
+
+        // 5. Success UI state updates
         updateExpertTop();
         refreshCaseSelect();
         updateDetailToolbarStatus(c.BENCHMARK_ID);
@@ -2575,16 +2645,16 @@ function submitSingleCase(idx) {
             btn.disabled = false;
             btn.style.background = '#0f766e';
             btn.style.borderColor = '#0f766e';
-            btn.innerHTML = `✅ Кейс №${c.BENCHMARK_ID} принят (нажмите для обновления)`;
+            btn.innerHTML = `✅ Кейс №${c.BENCHMARK_ID} в базе данных (#${evalId})`;
         }
 
-        showToastSuccess(`Кейс №${c.BENCHMARK_ID}: зафиксировано локально и передано в сетевой шлюз`);
+        showToastSuccess(`Кейс №${c.BENCHMARK_ID} успешно сохранен в базе данных (ID транзакции: #${evalId})`);
 
         const totalDone = Object.keys(submittedCases).length;
         const NL = String.fromCharCode(10);
-        const msg = `✅ Экспертное заключение по кейсу №${c.BENCHMARK_ID} успешно отправлено!` + NL + NL +
+        const msg = `✅ Экспертное заключение по кейсу №${c.BENCHMARK_ID} успешно зафиксировано в базе данных!` + NL + NL +
                     `Регистрационный номер эксперта: ${expertId}` + NL +
-                    `Сохраните этот номер для учета выполненного объема работы.` + NL + NL +
+                    `ID транзакции в базе: #${evalId}` + NL + NL +
                     `Всего вами выполнено в этом профиле: ${totalDone} из ${CASES_DATA.length} кейсов.` + NL + NL +
                     (idx < CASES_DATA.length - 1 ? `Перейти к следующему кейсу №${CASES_DATA[idx+1].BENCHMARK_ID}?` : `Все кейсы в этом профиле оценены!`);
 
@@ -2592,9 +2662,8 @@ function submitSingleCase(idx) {
         if (proceed && idx < CASES_DATA.length - 1) {
             renderCase(idx + 1);
         }
-    }).catch(err => {
-        if (timeoutId) clearTimeout(timeoutId);
-        console.warn('Network send issue (fallback to retry mode):', err);
+    } catch (err) {
+        console.error('Supabase submission error:', err);
         updateExpertTop();
         refreshCaseSelect();
         updateDetailToolbarStatus(c.BENCHMARK_ID);
@@ -2603,11 +2672,11 @@ function submitSingleCase(idx) {
             btn.disabled = false;
             btn.style.background = '#d97706';
             btn.style.borderColor = '#b45309';
-            btn.innerHTML = `🔄 Сбой сети. Нажмите, чтобы повторить отправку в облако`;
+            btn.innerHTML = `🔄 Сбой связи с базой. Повторить`;
         }
 
-        showToastWarning(`Сбой сети при отправке в облако. Данные сохранены локально. Нажмите кнопку для повторной отправки или сохраните файл через «💾 Скачать CSV кейса».`);
-    });
+        showToastWarning(`Сбой сохранения в базу данных. Оценки надежно сохранены локально в браузере. Нажмите «Повторить» или сохраните резервный файл через «💾 Скачать CSV кейса».`);
+    }
 }
 
 window.addEventListener('keydown', (e) => {
