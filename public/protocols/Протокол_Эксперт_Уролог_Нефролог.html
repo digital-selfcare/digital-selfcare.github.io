@@ -638,6 +638,15 @@
             border-color: #86efac;
             background: #fcfdfd;
         }
+        .case-preview-card.is-closed {
+            opacity: 0.55;
+            background: #f8fafc;
+            border-color: #cbd5e1;
+            cursor: not-allowed;
+            pointer-events: none;
+            transform: none;
+            box-shadow: none;
+        }
         .card-meta-row {
             display: flex;
             align-items: center;
@@ -668,6 +677,15 @@
             font-size: 0.76rem;
             padding: 3px 8px;
             border-radius: 4px;
+        }
+        .badge-status-closed {
+            background: #e2e8f0;
+            color: #475569;
+            font-weight: 700;
+            font-size: 0.76rem;
+            padding: 3px 8px;
+            border-radius: 4px;
+            border: 1px solid #cbd5e1;
         }
         .card-topic-title {
             font-size: 0.96rem;
@@ -710,6 +728,12 @@
         .case-preview-card.is-done:hover .btn-card-open {
             background: #059669;
             color: #ffffff;
+        }
+        .case-preview-card.is-closed .btn-card-open {
+            border-color: #cbd5e1;
+            color: #64748b;
+            background: #f1f5f9;
+            cursor: not-allowed;
         }
 
         /* Detail view top bar */
@@ -1497,15 +1521,55 @@ const STORAGE_KEY = "eval_pkg_9";
 let userRatings = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
 
 const SPEC_CODE = "URO";
+const SUPABASE_URL = 'https://jplqelcfwhwnmgdbopeg.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_dqmUwSXk-g2vjEu4kESKBg_QU8Mqyma';
+const MAX_EVALS_PER_CASE = 3;
+
 let submittedCases = JSON.parse(localStorage.getItem(STORAGE_KEY + '_submitted_cases') || "{}");
+let caseEvalCounts = {};
 let currentCaseIndex = 0;
 let missingFieldsSet = new Set(); // Ключи незаполненных шкал для красной подсветки
+
+function isCaseClosed(benchmarkId) {
+    return (caseEvalCounts[benchmarkId] || 0) >= MAX_EVALS_PER_CASE && (submittedCases[benchmarkId] === undefined);
+}
+
+function findNextAvailableIdx(fromIdx, step = 1) {
+    let i = fromIdx + step;
+    while (i >= 0 && i < CASES_DATA.length) {
+        if (!isCaseClosed(CASES_DATA[i].BENCHMARK_ID)) return i;
+        i += step;
+    }
+    return -1;
+}
+
+async function fetchCaseEvalCounts() {
+    try {
+        const ids = CASES_DATA.map(c => c.BENCHMARK_ID).join(',');
+        if (!ids) return;
+        const resp = await fetch(`${SUPABASE_URL}/rest/v1/evaluations?select=case_id&case_id=in.(${ids})`, {
+            headers: { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY }
+        });
+        if (!resp.ok) return;
+        const rows = await resp.json();
+        const counts = {};
+        rows.forEach(r => {
+            counts[r.case_id] = (counts[r.case_id] || 0) + 1;
+        });
+        caseEvalCounts = counts;
+        renderCatalog();
+        refreshCaseSelect();
+    } catch (e) {
+        console.warn('Could not load case evaluation counts:', e);
+    }
+}
 
 function init() {
     renderCatalog();
     refreshCaseSelect();
     updateExpertTop();
     checkInitialOnboarding();
+    fetchCaseEvalCounts();
 }
 
 function showCatalog() {
@@ -1517,6 +1581,11 @@ function showCatalog() {
 }
 
 function openCaseDetail(idx) {
+    const c = CASES_DATA[idx];
+    if (c && isCaseClosed(c.BENCHMARK_ID)) {
+        showToastError(`Кейс №${c.BENCHMARK_ID} уже закрыт: набрана квота экспертных оценок (3/3).`);
+        return;
+    }
     document.getElementById('catalogView').style.display = 'none';
     document.getElementById('detailView').style.display = 'block';
     renderCase(idx);
@@ -1529,20 +1598,32 @@ function renderCatalog() {
     let html = '';
     CASES_DATA.forEach((c, idx) => {
         const isDone = (submittedCases[c.BENCHMARK_ID] !== undefined);
+        const isClosed = isCaseClosed(c.BENCHMARK_ID);
         const snippet = (c.PATIENT_QUESTION || '').slice(0, 160) + '...';
         const title = escapeHtml(c.TITLE || 'Клиническая ситуация');
+        const cardClass = isDone ? 'is-done' : (isClosed ? 'is-closed' : '');
+        const statusBadge = isDone
+            ? '<span class="badge-status-done">✅ Принят в базу</span>'
+            : (isClosed
+                ? '<span class="badge-status-closed">🔒 Закрыт (3/3 оценок)</span>'
+                : '<span class="badge-status-pending">⏳ Не оценен</span>');
+        const btnText = isDone
+            ? '✅ Посмотреть / изменить оценку'
+            : (isClosed ? '🔒 Квота оценок набрана' : '📝 Открыть и оценить кейс');
+        const cardClick = isClosed ? '' : `onclick="openCaseDetail(${idx})"`;
+        const btnAttr = isClosed ? 'disabled' : `onclick="event.stopPropagation(); openCaseDetail(${idx})"`;
         html += `
-        <div class="case-preview-card ${isDone ? 'is-done' : ''}" onclick="openCaseDetail(${idx})">
+        <div class="case-preview-card ${cardClass}" ${cardClick}>
             <div>
                 <div class="card-meta-row">
                     <span class="badge-case-num">Кейс ${idx + 1} из ${CASES_DATA.length} (№${c.BENCHMARK_ID})</span>
-                    ${isDone ? '<span class="badge-status-done">✅ Принят в базу</span>' : '<span class="badge-status-pending">⏳ Не оценен</span>'}
+                    ${statusBadge}
                 </div>
                 <div class="card-topic-title">${title}</div>
                 <div class="card-query-snippet">${escapeHtml(snippet)}</div>
             </div>
-            <button class="btn-card-open" onclick="event.stopPropagation(); openCaseDetail(${idx})">
-                ${isDone ? '✅ Посмотреть / изменить оценку' : '📝 Открыть и оценить кейс'}
+            <button class="btn-card-open" ${btnAttr}>
+                ${btnText}
             </button>
         </div>
         `;
@@ -1556,10 +1637,12 @@ function refreshCaseSelect() {
     sel.innerHTML = '';
     CASES_DATA.forEach((c, idx) => {
         const isDone = (submittedCases[c.BENCHMARK_ID] !== undefined);
+        const isClosed = isCaseClosed(c.BENCHMARK_ID);
         const opt = document.createElement('option');
         opt.value = idx;
-        const icon = isDone ? '✅ ' : '⏳ ';
-        const suffix = isDone ? ' [Принят]' : '';
+        if (isClosed) opt.disabled = true;
+        const icon = isDone ? '✅ ' : (isClosed ? '🔒 ' : '⏳ ');
+        const suffix = isDone ? ' [Принят]' : (isClosed ? ' [Закрыт 3/3]' : '');
         const cleanTitle = (c.TITLE || 'Клинический случай').slice(0, 36);
         opt.textContent = `${icon}Кейс ${idx + 1} (№${c.BENCHMARK_ID}): ${cleanTitle}${suffix}`;
         sel.appendChild(opt);
@@ -2100,23 +2183,31 @@ function showToastSuccess(text) {
 }
 
 function prevCase() {
-    if (currentCaseIndex > 0) renderCase(currentCaseIndex - 1);
+    const prevIdx = findNextAvailableIdx(currentCaseIndex, -1);
+    if (prevIdx !== -1) renderCase(prevIdx);
 }
 
 function nextCase() {
     // БЛОКИРУЕМ ПЕРЕХОД ВПЕРЕД, ЕСЛИ ТЕКУЩИЙ КЕЙС НЕ ЗАПОЛНЕН
     if (!validateCurrentCase()) return;
     
-    if (currentCaseIndex < CASES_DATA.length - 1) {
-        renderCase(currentCaseIndex + 1);
+    const nextIdx = findNextAvailableIdx(currentCaseIndex, 1);
+    if (nextIdx !== -1) {
+        renderCase(nextIdx);
     } else {
-        showToastSuccess('Вы дошли до завершающего кейса этого профиля.');
+        showToastSuccess('Вы дошли до последнего доступного кейса этого профиля.');
         showCatalog();
     }
 }
 
 function jumpToCase(idx) {
     const targetIdx = parseInt(idx, 10);
+    const targetCase = CASES_DATA[targetIdx];
+    if (targetCase && isCaseClosed(targetCase.BENCHMARK_ID)) {
+        document.getElementById('caseSelect').value = currentCaseIndex;
+        showToastError(`Кейс №${targetCase.BENCHMARK_ID} закрыт (квота 3/3 набрана).`);
+        return;
+    }
     // При переходе вперед проверяем текущий кейс
     if (targetIdx > currentCaseIndex) {
         if (!validateCurrentCase()) {
@@ -2545,8 +2636,6 @@ async function submitSingleCase(idx) {
         btn.innerHTML = '⏳ Сохранение в базе данных...';
     }
 
-    const SUPABASE_URL = 'https://jplqelcfwhwnmgdbopeg.supabase.co';
-    const SUPABASE_KEY = 'sb_publishable_dqmUwSXk-g2vjEu4kESKBg_QU8Mqyma';
     const apiHeaders = {
         'apikey': SUPABASE_KEY,
         'Authorization': 'Bearer ' + SUPABASE_KEY,
@@ -2648,17 +2737,22 @@ async function submitSingleCase(idx) {
 
         showToastSuccess(`Кейс №${c.BENCHMARK_ID} успешно сохранен в базе данных (ID транзакции: #${evalId})`);
 
+        const wasNewSubmission = (submittedCases[c.BENCHMARK_ID] === undefined);
+        if (wasNewSubmission) {
+            caseEvalCounts[c.BENCHMARK_ID] = (caseEvalCounts[c.BENCHMARK_ID] || 0) + 1;
+        }
         const totalDone = Object.keys(submittedCases).length;
+        const nextAvailIdx = findNextAvailableIdx(idx, 1);
         const NL = String.fromCharCode(10);
         const msg = `✅ Экспертное заключение по кейсу №${c.BENCHMARK_ID} успешно зафиксировано в базе данных!` + NL + NL +
                     `Регистрационный номер эксперта: ${expertId}` + NL +
                     `ID транзакции в базе: #${evalId}` + NL + NL +
                     `Всего вами выполнено в этом профиле: ${totalDone} из ${CASES_DATA.length} кейсов.` + NL + NL +
-                    (idx < CASES_DATA.length - 1 ? `Перейти к следующему кейсу №${CASES_DATA[idx+1].BENCHMARK_ID}?` : `Все кейсы в этом профиле оценены!`);
+                    (nextAvailIdx !== -1 ? `Перейти к следующему доступному кейсу №${CASES_DATA[nextAvailIdx].BENCHMARK_ID}?` : `Все доступные кейсы в этом профиле оценены!`);
 
         const proceed = confirm(msg);
-        if (proceed && idx < CASES_DATA.length - 1) {
-            renderCase(idx + 1);
+        if (proceed && nextAvailIdx !== -1) {
+            renderCase(nextAvailIdx);
         }
     } catch (err) {
         console.error('Supabase submission error:', err);
