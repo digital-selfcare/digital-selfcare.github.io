@@ -508,25 +508,28 @@ function App() {
                 <div className="prose prose-lg text-text-light">
                   <div className="mb-8 content-html" dangerouslySetInnerHTML={{ __html: content.events.items.find(e => e.id === selectedEvent)?.content }} />
                 </div>
-                {content.events.items.find(e => e.id === selectedEvent)?.image && (
+                {content.events.items.find(e => e.id === selectedEvent)?.image && (() => {
+                 const rawImg = content.events.items.find(e => e.id === selectedEvent).image;
+                 const imgList = Array.isArray(rawImg) ? rawImg : [rawImg];
+                 const isSingle = imgList.length === 1;
+                 return (
                  <div style={{
                    marginTop: '2rem',
                    marginBottom: '3rem',
-                   display: 'grid',
-                   gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                   display: isSingle ? 'flex' : 'grid',
+                   justifyContent: isSingle ? 'center' : undefined,
+                   gridTemplateColumns: isSingle ? undefined : 'repeat(auto-fit, minmax(200px, 1fr))',
                    gap: '16px',
                    width: '100%',
                    alignItems: 'stretch'
                  }}>
-                   {(Array.isArray(content.events.items.find(e => e.id === selectedEvent).image) 
-                     ? content.events.items.find(e => e.id === selectedEvent).image 
-                     : [content.events.items.find(e => e.id === selectedEvent).image]
-                   ).map((imgSrc, idx) => (
+                   {imgList.map((imgSrc, idx) => (
                      <div key={idx} style={{
                        overflow: 'hidden',
                        borderRadius: '16px',
                        boxShadow: '0 4px 12px rgba(0, 0, 0, 0.05)',
-                       width: '100%',
+                       width: isSingle ? 'auto' : '100%',
+                       maxWidth: '100%',
                        display: 'flex',
                        alignItems: 'center',
                        justifyContent: 'center',
@@ -539,26 +542,23 @@ function App() {
                          alt={content.events.items.find(e => e.id === selectedEvent).title} 
                          title="Нажмите для увеличения"
                          style={{
-                           width: '100%',
-                           height: '100%',
-                           maxHeight: '35vh',
-                           objectFit: 'cover',
+                           width: isSingle ? 'auto' : '100%',
+                           maxWidth: '100%',
+                           height: isSingle ? 'auto' : '100%',
+                           maxHeight: isSingle ? '60vh' : '35vh',
+                           objectFit: isSingle ? 'contain' : 'cover',
                            borderRadius: '8px',
                            boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
                            cursor: 'zoom-in',
                            touchAction: 'none'
                          }}
-                         onClick={() => {
-                            const allImages = Array.isArray(content.events.items.find(e => e.id === selectedEvent).image)
-                              ? content.events.items.find(e => e.id === selectedEvent).image
-                              : [content.events.items.find(e => e.id === selectedEvent).image];
-                            openLightbox(allImages, idx);
-                          }}
+                         onClick={() => openLightbox(imgList, idx)}
                        />
                      </div>
                    ))}
                  </div>
-                )}
+                 );
+                })()}
               </div>
             </motion.div>
           ) : isArchiveOpen ? (
