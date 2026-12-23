@@ -1308,6 +1308,11 @@
             </p>
         </div>
         
+        <div id="profileClosedBanner" style="display: none; margin-bottom: 18px; padding: 16px 20px; background: #fef2f2; border: 2px solid #fca5a5; border-radius: 12px; color: #991b1b; font-size: 0.96rem; line-height: 1.45;">
+            <b>🔒 Набор оценок по профилю «Кардиология» завершён.</b><br>
+            Все кейсы этого профиля уже получили необходимое количество экспертных заключений. Приём новых ответов и редактирование закрыты; ваш регистрационный номер и счётчик учтённых кейсов сохранены для расчёта оплаты.
+        </div>
+
         <div class="catalog-grid" id="catalogGridContainer"></div>
         <div style="margin-top: 24px; padding: 18px 24px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; box-shadow: 0 2px 6px rgba(0,0,0,0.03);">
             <div>
@@ -1524,6 +1529,7 @@ const SPEC_CODE = "CRD";
 const SUPABASE_URL = 'https://jplqelcfwhwnmgdbopeg.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_dqmUwSXk-g2vjEu4kESKBg_QU8Mqyma';
 const MAX_EVALS_PER_CASE = 3;
+const IS_PROFILE_CLOSED = true;
 
 let submittedCases = JSON.parse(localStorage.getItem(STORAGE_KEY + '_submitted_cases') || "{}");
 let caseEvalCounts = {};
@@ -1531,6 +1537,7 @@ let currentCaseIndex = 0;
 let missingFieldsSet = new Set(); // Ключи незаполненных шкал для красной подсветки
 
 function isCaseClosed(benchmarkId) {
+    if (IS_PROFILE_CLOSED) return true;
     return (caseEvalCounts[benchmarkId] || 0) >= MAX_EVALS_PER_CASE && (submittedCases[benchmarkId] === undefined);
 }
 
@@ -1565,11 +1572,17 @@ async function fetchCaseEvalCounts() {
 }
 
 function init() {
+    if (IS_PROFILE_CLOSED) {
+        const banner = document.getElementById('profileClosedBanner');
+        if (banner) banner.style.display = 'block';
+    }
     renderCatalog();
     refreshCaseSelect();
     updateExpertTop();
-    checkInitialOnboarding();
-    fetchCaseEvalCounts();
+    if (!IS_PROFILE_CLOSED) {
+        checkInitialOnboarding();
+        fetchCaseEvalCounts();
+    }
 }
 
 function showCatalog() {
@@ -1582,6 +1595,10 @@ function showCatalog() {
 
 function openCaseDetail(idx) {
     const c = CASES_DATA[idx];
+    if (IS_PROFILE_CLOSED) {
+        showToastError('Набор оценок по этому профилю завершён. Приём ответов закрыт.');
+        return;
+    }
     if (c && isCaseClosed(c.BENCHMARK_ID)) {
         showToastError(`Кейс №${c.BENCHMARK_ID} уже закрыт: набрана квота экспертных оценок (3/3).`);
         return;
@@ -1601,15 +1618,17 @@ function renderCatalog() {
         const isClosed = isCaseClosed(c.BENCHMARK_ID);
         const snippet = (c.PATIENT_QUESTION || '').slice(0, 160) + '...';
         const title = escapeHtml(c.TITLE || 'Клиническая ситуация');
-        const cardClass = isDone ? 'is-done' : (isClosed ? 'is-closed' : '');
+        const cardClass = isClosed ? 'is-closed' : (isDone ? 'is-done' : '');
         const statusBadge = isDone
             ? '<span class="badge-status-done">✅ Принят в базу</span>'
             : (isClosed
-                ? '<span class="badge-status-closed">🔒 Закрыт (3/3 оценок)</span>'
+                ? (IS_PROFILE_CLOSED
+                    ? '<span class="badge-status-closed">🔒 Сбор завершён</span>'
+                    : '<span class="badge-status-closed">🔒 Закрыт (3/3 оценок)</span>')
                 : '<span class="badge-status-pending">⏳ Не оценен</span>');
-        const btnText = isDone
-            ? '✅ Посмотреть / изменить оценку'
-            : (isClosed ? '🔒 Квота оценок набрана' : '📝 Открыть и оценить кейс');
+        const btnText = isClosed
+            ? (IS_PROFILE_CLOSED ? '🔒 Приём оценок закрыт' : '🔒 Квота оценок набрана')
+            : (isDone ? '✅ Посмотреть / изменить оценку' : '📝 Открыть и оценить кейс');
         const cardClick = isClosed ? '' : `onclick="openCaseDetail(${idx})"`;
         const btnAttr = isClosed ? 'disabled' : `onclick="event.stopPropagation(); openCaseDetail(${idx})"`;
         html += `
@@ -2614,6 +2633,10 @@ function exportCompletedCases() {
 }
 
 async function submitSingleCase(idx) {
+    if (IS_PROFILE_CLOSED) {
+        showToastError('Набор оценок по этому профилю завершён. Приём ответов закрыт.');
+        return;
+    }
     if (!validateCase(idx)) return;
 
     const c = CASES_DATA[idx];
