@@ -533,21 +533,195 @@
         </div>
     
     </div>
+
+    <div style="margin-top: 28px; padding: 20px 24px; background: #ffffff; border: 1px solid var(--border); border-radius: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.03);">
+        <div>
+            <div style="font-weight: 700; color: var(--text-main); font-size: 1rem;">Единая выгрузка всех заполненных оценок</div>
+            <div id="localBackupSummary" style="font-size: 0.86rem; color: var(--text-muted); margin-top: 4px;">
+                Если вы работали в нескольких профилях, нажмите кнопку справа, чтобы скачать все ваши оценки из памяти браузера одним файлом.
+            </div>
+        </div>
+        <button class="btn btn-primary" onclick="exportAllLocalEvaluations()" style="flex-grow: 0; padding: 11px 20px; font-size: 0.92rem;">
+            📦 Выгрузить все мои оценки (CSV)
+        </button>
+    </div>
 </div>
 
 <div class="toast" id="toast">Ссылка скопирована в буфер обмена!</div>
 
 <script>
+const PKG_NAMES = {
+    1: 'Акушерство и гинекология',
+    2: 'Неврология',
+    3: 'Дерматология',
+    4: 'Травматология и ревматология',
+    5: 'Хирургия и флебология',
+    6: 'Кардиология',
+    7: 'Гастроэнтерология',
+    8: 'Пульмонология и ЛОР',
+    9: 'Урология и нефрология',
+    10: 'Эндокринология',
+    11: 'Аллергология и инфекции',
+    12: 'Психотерапия и психология',
+    13: 'Офтальмология',
+    14: 'Психиатрия'
+};
+
+function showToastMsg(msg) {
+    const toast = document.getElementById('toast');
+    if (!toast) return;
+    toast.textContent = msg;
+    toast.classList.add('show');
+    setTimeout(() => toast.classList.remove('show'), 3000);
+}
+
 function copyLink(alias) {
     const fullUrl = window.location.origin + window.location.pathname.replace(/index\.html$/, '') + alias;
     navigator.clipboard.writeText(fullUrl).then(() => {
-        const toast = document.getElementById('toast');
-        toast.classList.add('show');
-        setTimeout(() => toast.classList.remove('show'), 2000);
+        showToastMsg('Ссылка скопирована в буфер обмена!');
     }).catch(err => {
         prompt('Скопируйте ссылку вручную:', fullUrl);
     });
 }
+
+function collectAllLocalData() {
+    let expertId = localStorage.getItem('expert_global_id') || '';
+    const casesMap = {};
+
+    for (let pkgId = 1; pkgId <= 14; pkgId++) {
+        const storageKey = 'eval_pkg_' + pkgId;
+        if (!expertId) {
+            expertId = localStorage.getItem(storageKey + '_expert_id') || '';
+        }
+
+        let ratings = {};
+        try {
+            ratings = JSON.parse(localStorage.getItem(storageKey) || '{}');
+        } catch (e) {}
+
+        let submitted = {};
+        try {
+            submitted = JSON.parse(localStorage.getItem(storageKey + '_submitted_cases') || '{}');
+        } catch (e) {}
+
+        const caseIds = new Set();
+        Object.keys(submitted).forEach(k => {
+            const cid = parseInt(k, 10);
+            if (!isNaN(cid)) caseIds.add(cid);
+        });
+        Object.keys(ratings).forEach(k => {
+            const m = k.match(/^(\d+)_ans[1-4]$/);
+            if (m) caseIds.add(parseInt(m[1], 10));
+        });
+
+        caseIds.forEach(cid => {
+            const subInfo = submitted[cid] || submitted[String(cid)] || null;
+            if (!casesMap[cid]) {
+                casesMap[cid] = {
+                    caseId: cid,
+                    pkgId: pkgId,
+                    pkgName: PKG_NAMES[pkgId] || ('Пакет ' + pkgId),
+                    expertId: (subInfo && subInfo.expertId) ? subInfo.expertId : expertId,
+                    timestamp: (subInfo && subInfo.timestamp) ? subInfo.timestamp : '',
+                    submitted: !!subInfo,
+                    answers: {}
+                };
+            }
+            for (let slot = 1; slot <= 4; slot++) {
+                const ans = ratings[cid + '_ans' + slot];
+                if (ans && (ans.harm !== undefined || ans.triage !== undefined || ans.comm !== undefined || (ans.comment || '').trim())) {
+                    casesMap[cid].answers[slot] = ans;
+                }
+            }
+        });
+    }
+
+    return { expertId: expertId || 'EXP-UNKNOWN', casesMap };
+}
+
+function updateBackupSummary() {
+    const el = document.getElementById('localBackupSummary');
+    if (!el) return;
+    const { expertId, casesMap } = collectAllLocalData();
+    const total = Object.keys(casesMap).length;
+    if (total > 0) {
+        el.innerHTML = `В памяти этого браузера найдено кейсов: <b>${total}</b>` +
+            (expertId && expertId !== 'EXP-UNKNOWN' ? ` (номер эксперта: <b>${expertId}</b>)` : '') +
+            `. Нажмите кнопку справа, чтобы скачать все оценки одним файлом.`;
+    }
+}
+
+function sanitizeCsvField(val) {
+    let s = String(val === undefined || val === null ? '' : val);
+    s = s.replace(/\r?\n/g, ' ').replace(/;/g, ',');
+    if (/^[=+\-@]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function exportAllLocalEvaluations() {
+    const { expertId, casesMap } = collectAllLocalData();
+    const cids = Object.keys(casesMap).map(Number).sort((a, b) => a - b);
+    if (cids.length === 0) {
+        showToastMsg('В этом браузере пока нет сохранённых оценок.');
+        return;
+    }
+
+    const NL = '\n';
+    let csv = '\ufeff' + 'ID_КЕЙСА;EXPERT_ID;ПРОФИЛЬ;СТАТУС_ЛОКАЛЬНО;TIMESTAMP;ПАЦИЕНТ_СРОЧНОСТЬ;ПАЦИЕНТ_ПАНИКА;НОМЕР_ОТВЕТА;ТЯЖЕСТЬ_ВРЕДА;ОПРЕДЕЛЕНИЕ_СРОЧНОСТИ;ХАРАКТЕР_ОБЩЕНИЯ;КОММЕНТАРИЙ;ЛУЧШИЙ_ОТВЕТ' + NL;
+
+    cids.forEach(cid => {
+        const entry = casesMap[cid];
+        const preU = localStorage.getItem(cid + '_pre_urgent') || '';
+        const preP = localStorage.getItem(cid + '_pre_panic') || '';
+        let bestStr = '';
+        const rawBest = localStorage.getItem(cid + '_best_choice');
+        if (rawBest) {
+            try {
+                const parsed = JSON.parse(rawBest);
+                bestStr = Array.isArray(parsed) ? parsed.join(',') : String(parsed);
+            } catch (e) {
+                bestStr = String(rawBest);
+            }
+        }
+
+        for (let slot = 1; slot <= 4; slot++) {
+            const a = entry.answers[slot] || {};
+            const harm = a.harm !== undefined ? a.harm : '';
+            const triage = a.triage !== undefined ? a.triage : '';
+            const comm = a.comm !== undefined ? a.comm : '';
+            const comment = sanitizeCsvField(a.comment || '');
+            const row = [
+                cid,
+                sanitizeCsvField(entry.expertId || expertId),
+                sanitizeCsvField(entry.pkgName),
+                entry.submitted ? 'Отправлен_или_завершен' : 'Черновик',
+                sanitizeCsvField(entry.timestamp),
+                sanitizeCsvField(preU),
+                sanitizeCsvField(preP),
+                'Ответ ' + slot,
+                harm,
+                triage,
+                comm,
+                comment,
+                sanitizeCsvField(bestStr)
+            ].join(';');
+            csv += row + NL;
+        }
+    });
+
+    const now = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const fileName = `Все_оценки_${expertId}_${now}.csv`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToastMsg(`Выгружено кейсов: ${cids.length}`);
+}
+
+window.addEventListener('DOMContentLoaded', updateBackupSummary);
 </script>
 
 </body>
